@@ -78,20 +78,15 @@ func ApplyQUICOptions(quicConfig *quic.Config, options QUICOptions) {
 }
 
 func SetDesiredBufferSizes(conn any) {
-	// quic-go's internal protocol.DesiredReceiveBufferSize and protocol.DesiredSendBufferSize.
-	const desiredUDPBufferSize = 8 << 20
-	readCapable, canSetReadBuffer := common.Cast[interface {
-		SetReadBuffer(bytes int) error
-	}](conn)
-	if canSetReadBuffer {
-		_ = readCapable.SetReadBuffer(desiredUDPBufferSize)
+	socket, isSyscallConn := common.Cast[syscall.Conn](conn)
+	if !isSyscallConn {
+		return
 	}
-	writeCapable, canSetWriteBuffer := common.Cast[interface {
-		SetWriteBuffer(bytes int) error
-	}](conn)
-	if canSetWriteBuffer {
-		_ = writeCapable.SetWriteBuffer(desiredUDPBufferSize)
+	rawConn, err := socket.SyscallConn()
+	if err != nil {
+		return
 	}
+	quic.SetDesiredBufferSizes(rawConn)
 }
 
 var _ quic.IOActivityConn = (*syscallConn)(nil)
@@ -127,6 +122,7 @@ func withSyscallConn(conn net.Conn) net.Conn {
 	reader, readCounters := N.UnwrapCountReader(conn, nil)
 	socket, isSyscallConn := reader.(syscall.Conn)
 	if !isSyscallConn {
+		SetDesiredBufferSizes(conn)
 		return conn
 	}
 	_, writeCounters := N.UnwrapCountWriter(conn, nil)
@@ -220,6 +216,9 @@ func CreateTransport(conn net.Conn, quicConnPtr **quic.Conn, config aTLS.Config,
 }
 
 func CreatePacketTransport(conn net.PacketConn, remoteAddr net.Addr, quicConnPtr **quic.Conn, config aTLS.Config, quicConfig *quic.Config) (http.RoundTripper, error) {
+	if _, isSyscallConn := conn.(syscall.Conn); !isSyscallConn {
+		SetDesiredBufferSizes(conn)
+	}
 	handshakeTimeout := config.HandshakeTimeout()
 	quicConfig = quicConfigWithHandshakeTimeout(quicConfig, handshakeTimeout)
 	if quicTLSConfig, isQUICConfig := config.(Config); isQUICConfig {
@@ -247,6 +246,8 @@ func CreatePacketTransport(conn net.PacketConn, remoteAddr net.Addr, quicConnPtr
 type ListenOptions struct {
 	DisableVersionNegotiationPackets bool
 	StatelessReset                   bool
+	PacketCodec                      quic.PacketCodec
+	PacketInterceptor                func(b []byte, addr net.Addr) bool
 }
 
 func Listen(conn net.PacketConn, config aTLS.ServerConfig, quicConfig *quic.Config) (Listener, error) {
@@ -254,6 +255,9 @@ func Listen(conn net.PacketConn, config aTLS.ServerConfig, quicConfig *quic.Conf
 }
 
 func ListenWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicConfig *quic.Config, options ListenOptions) (Listener, error) {
+	if _, isSyscallConn := conn.(syscall.Conn); !isSyscallConn {
+		SetDesiredBufferSizes(conn)
+	}
 	quicConfig = quicConfigWithHandshakeTimeout(quicConfig, config.HandshakeTimeout())
 	if quicTLSConfig, isQUICConfig := config.(ServerConfig); isQUICConfig {
 		listener, err := quicTLSConfig.Listen(conn, quicConfig)
@@ -263,7 +267,12 @@ func ListenWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicConfig
 	if err != nil {
 		return nil, err
 	}
-	transport := quic.Transport{Conn: conn, DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets}
+	transport := quic.Transport{
+		Conn:                             conn,
+		DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
+		PacketCodec:                      options.PacketCodec,
+		PacketInterceptor:                options.PacketInterceptor,
+	}
 	transport.SetSingleUse(true)
 	if options.StatelessReset {
 		transport.StatelessResetKey = new(quic.StatelessResetKey)
@@ -281,6 +290,9 @@ func ListenEarly(conn net.PacketConn, config aTLS.ServerConfig, quicConfig *quic
 }
 
 func ListenEarlyWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicConfig *quic.Config, options ListenOptions) (EarlyListener, error) {
+	if _, isSyscallConn := conn.(syscall.Conn); !isSyscallConn {
+		SetDesiredBufferSizes(conn)
+	}
 	quicConfig = quicConfigWithHandshakeTimeout(quicConfig, config.HandshakeTimeout())
 	if quicTLSConfig, isQUICConfig := config.(ServerConfig); isQUICConfig {
 		listener, err := quicTLSConfig.ListenEarly(conn, quicConfig)
@@ -290,7 +302,12 @@ func ListenEarlyWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicC
 	if err != nil {
 		return nil, err
 	}
-	transport := quic.Transport{Conn: conn, DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets}
+	transport := quic.Transport{
+		Conn:                             conn,
+		DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
+		PacketCodec:                      options.PacketCodec,
+		PacketInterceptor:                options.PacketInterceptor,
+	}
 	transport.SetSingleUse(true)
 	if options.StatelessReset {
 		transport.StatelessResetKey = new(quic.StatelessResetKey)
