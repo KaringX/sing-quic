@@ -9,48 +9,101 @@ import (
 
 	"github.com/sagernet/sing/common"
 	"github.com/sagernet/sing/common/buf"
+	"github.com/sagernet/sing/common/bufio"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 )
 
 const xplusSaltLen = 16
 
-type XPlusCodec struct {
+func NewXPlusPacketConn(conn net.PacketConn, key []byte) net.PacketConn {
+	vectorisedWriter, isVectorised := bufio.CreateVectorisedPacketWriter(conn)
+	if isVectorised {
+		return &VectorisedXPlusConn{
+			XPlusPacketConn: XPlusPacketConn{
+				PacketConn: conn,
+				key:        key[:len(key):len(key)],
+				rand:       rand.New(rand.NewSource(time.Now().UnixNano())),
+			},
+			writer: vectorisedWriter,
+		}
+	} else {
+		return &XPlusPacketConn{
+			PacketConn: conn,
+			key:        key[:len(key):len(key)],
+			rand:       rand.New(rand.NewSource(time.Now().UnixNano())),
+		}
+	}
+}
+
+type XPlusPacketConn struct {
+	net.PacketConn
 	key        []byte
 	randAccess sync.Mutex
 	rand       *rand.Rand
 }
 
-func NewXPlusCodec(key []byte) *XPlusCodec {
-	return &XPlusCodec{
-		key:  key[:len(key):len(key)],
-		rand: rand.New(rand.NewSource(time.Now().UnixNano())),
+func (c *XPlusPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
+	n, addr, err = c.PacketConn.ReadFrom(p)
+	if err != nil {
+		return
+	} else if n < xplusSaltLen {
+		n = 0
+		return
 	}
+	key := sha256.Sum256(append(c.key, p[:xplusSaltLen]...))
+	for i := range n - xplusSaltLen {
+		p[i] = p[xplusSaltLen+i] ^ key[i%sha256.Size]
+	}
+	n -= xplusSaltLen
+	return
 }
 
-func (c *XPlusCodec) Encode(b []byte, write func(datagram []byte) error) error {
-	buffer := buf.NewSize(xplusSaltLen + len(b))
+func (c *XPlusPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
+	// can't use unsafe buffer on WriteTo
+	buffer := buf.NewSize(len(p) + xplusSaltLen)
 	defer buffer.Release()
 	salt := buffer.Extend(xplusSaltLen)
 	c.randAccess.Lock()
 	_, _ = c.rand.Read(salt)
 	c.randAccess.Unlock()
 	key := sha256.Sum256(append(c.key, salt...))
-	data := buffer.Extend(len(b))
-	for i := range b {
-		data[i] = b[i] ^ key[i%sha256.Size]
+	for i := range p {
+		common.Must(buffer.WriteByte(p[i] ^ key[i%sha256.Size]))
 	}
-	return write(buffer.Bytes())
+	_, err = c.PacketConn.WriteTo(buffer.Bytes(), addr)
+	if err != nil {
+		return
+	}
+	return len(p), nil
 }
 
-func (c *XPlusCodec) Decode(b []byte, _ net.Addr) ([]byte, bool) {
-	if len(b) <= xplusSaltLen {
-		return nil, false
+func (c *XPlusPacketConn) Upstream() any {
+	return c.PacketConn
+}
+
+type VectorisedXPlusConn struct {
+	XPlusPacketConn
+	writer N.VectorisedPacketWriter
+}
+
+func (c *VectorisedXPlusConn) WriteVectorisedPacket(buffers []*buf.Buffer, destination M.Socksaddr) error {
+	header := buf.NewSize(xplusSaltLen)
+	salt := header.Extend(xplusSaltLen)
+	c.randAccess.Lock()
+	_, _ = c.rand.Read(salt)
+	c.randAccess.Unlock()
+	key := sha256.Sum256(append(c.key, salt...))
+	var index int
+	for _, buffer := range buffers {
+		data := buffer.Bytes()
+		for i := range data {
+			data[i] ^= key[index%sha256.Size]
+			index++
+		}
 	}
-	key := sha256.Sum256(append(c.key, b[:xplusSaltLen]...))
-	data := b[xplusSaltLen:]
-	for i := range data {
-		data[i] ^= key[i%sha256.Size]
-	}
-	return data, true
+	buffers = append([]*buf.Buffer{header}, buffers...)
+	return c.writer.WriteVectorisedPacket(buffers, destination)
 }
 
 func NewXPlusClientConn(conn net.Conn, key []byte) net.Conn {

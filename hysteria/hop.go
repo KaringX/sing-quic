@@ -92,7 +92,6 @@ func NewHopConn(
 	if interval < 5*time.Second {
 		return nil, E.New("hop interval must be at least 5 seconds")
 	}
-
 	hopConn := &HopConn{
 		dialFunc:    dialFunc,
 		destination: destination,
