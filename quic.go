@@ -246,8 +246,6 @@ func CreatePacketTransport(conn net.PacketConn, remoteAddr net.Addr, quicConnPtr
 type ListenOptions struct {
 	DisableVersionNegotiationPackets bool
 	StatelessReset                   bool
-	PacketCodec                      quic.PacketCodec
-	PacketInterceptor                func(b []byte, addr net.Addr) bool
 }
 
 func Listen(conn net.PacketConn, config aTLS.ServerConfig, quicConfig *quic.Config) (Listener, error) {
@@ -267,12 +265,7 @@ func ListenWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicConfig
 	if err != nil {
 		return nil, err
 	}
-	transport := quic.Transport{
-		Conn:                             conn,
-		DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
-		PacketCodec:                      options.PacketCodec,
-		PacketInterceptor:                options.PacketInterceptor,
-	}
+	transport := quic.Transport{Conn: conn, DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets}
 	transport.SetSingleUse(true)
 	if options.StatelessReset {
 		transport.StatelessResetKey = new(quic.StatelessResetKey)
@@ -302,12 +295,7 @@ func ListenEarlyWithOptions(conn net.PacketConn, config aTLS.ServerConfig, quicC
 	if err != nil {
 		return nil, err
 	}
-	transport := quic.Transport{
-		Conn:                             conn,
-		DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets,
-		PacketCodec:                      options.PacketCodec,
-		PacketInterceptor:                options.PacketInterceptor,
-	}
+	transport := quic.Transport{Conn: conn, DisableVersionNegotiationPackets: options.DisableVersionNegotiationPackets}
 	transport.SetSingleUse(true)
 	if options.StatelessReset {
 		transport.StatelessResetKey = new(quic.StatelessResetKey)

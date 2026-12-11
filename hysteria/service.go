@@ -106,11 +106,10 @@ func (s *Service[U]) UpdateUsers(userList []U, passwordList []string) {
 }
 
 func (s *Service[U]) Start(conn net.PacketConn) error {
-	var options qtls.ListenOptions
 	if s.xplusPassword != "" {
-		options.PacketCodec = NewXPlusCodec([]byte(s.xplusPassword))
+		conn = NewXPlusPacketConn(conn, []byte(s.xplusPassword))
 	}
-	listener, err := qtls.ListenWithOptions(conn, s.tlsConfig, s.quicConfig, options)
+	listener, err := qtls.Listen(conn, s.tlsConfig, s.quicConfig)
 	if err != nil {
 		return err
 	}
@@ -221,7 +220,7 @@ func (s *serverSession[U]) loopStreams() {
 func (s *serverSession[U]) handleStream(stream *quic.Stream) error {
 	request, err := ReadClientRequest(stream)
 	if err != nil {
-		return E.New("read TCP request")
+		return E.Cause(err, "read TCP request")
 	}
 	destination := M.ParseSocksaddrHostPort(request.Host, request.Port).Unwrap()
 	if len(destination.Fqdn) > 255 {
